@@ -1,0 +1,16 @@
+# secrets
+.env
+*.tfvars
+*.tfvars.json
+
+# terraform (stateにライセンスキーが平文で入る)
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+lambda/terraform/handler.zip
+
+# python
+__pycache__/
+*.pyc
+.DS_Store

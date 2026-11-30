@@ -1,0 +1,9 @@
+integrations:
+  - name: nri-flex
+    interval_seconds: 60
+    config:
+      name: ExternalApiPostMonitor
+      apis:
+        - event_type: ExternalApiPostSample
+          commands:
+            - run: /opt/flex/post-api.sh
