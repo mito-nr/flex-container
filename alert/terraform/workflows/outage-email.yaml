@@ -1,0 +1,84 @@
+# アラートのIssueが発生したら、Issueの情報からHTMLメールを組み立てて送信する。
+# アラートのワークフロー(Workflow Automation 宛先)から起動され、issueId / accountId が自動で渡される。
+# __NAME__ と __EMAIL_DESTINATION_ID__ は Terraform が置き換える。
+name: __NAME__
+description: Send an HTML outage email with the endpoint URL and issue time when a POST failure issue opens
+workflowInputs:
+  accountId:
+    type: Int
+  issueId:
+    type: String
+  emailDestinationId:
+    type: String
+    defaultValue: "__EMAIL_DESTINATION_ID__"
+  timezoneId:
+    type: String
+    defaultValue: Asia/Tokyo
+steps:
+  # 1. Issue の詳細を取得 (タイトルにエンドポイントURL、activatedAt に発生時刻が入っている)
+  - name: getIssue
+    type: action
+    action: newrelic.nerdgraph.execute
+    version: 1
+    inputs:
+      graphql: |
+        query getIssue($accountId: Int!, $issueId: ID!) {
+          actor {
+            account(id: $accountId) {
+              aiIssues {
+                issues(filter: { ids: [$issueId] }) {
+                  issues { issueId title activatedAt createdAt }
+                }
+              }
+            }
+          }
+        }
+      variables:
+        accountId: ${{ .workflowInputs.accountId }}
+        issueId: ${{ .workflowInputs.issueId }}
+      selectors:
+        - name: title
+          expression: '(.data.actor.account.aiIssues.issues.issues[0].title // [""])[0]'
+        - name: occurredAt
+          expression: '.data.actor.account.aiIssues.issues.issues[0] | (.activatedAt // .createdAt)'
+
+  # 2. 発生時刻(epochミリ秒)を日本時間の文字列に変換
+  - name: formatTime
+    type: action
+    action: utils.datetime.fromEpoch
+    version: 1
+    inputs:
+      timestamp: ${{ .steps.getIssue.outputs.occurredAt }}
+      timestampUnit: MILLISECONDS
+      timezoneId: ${{ .workflowInputs.timezoneId }}
+      pattern: yyyy/MM/dd HH:mm:ss
+      selectors:
+        - name: datetime
+          expression: '.datetime'
+
+  # 3. タイトル "POST失敗 <status> | <URL>" からURLを取り出し、HTML用にエスケープ
+  - name: vars
+    type: assign
+    inputs:
+      endpointUrl: '${{ .steps.getIssue.outputs.title | split(" | ") | (last // "") | if . == "" then "(不明なエンドポイント)" else . end }}'
+      endpointUrlHtml: '${{ .steps.getIssue.outputs.title | split(" | ") | (last // "") | if . == "" then "(不明なエンドポイント)" else . end | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;") | gsub("\""; "&quot;") }}'
+
+  # 4. HTMLメールを送信
+  - name: sendEmail
+    type: action
+    action: newrelic.notification.sendEmail
+    version: 1
+    inputs:
+      destinationId: ${{ .workflowInputs.emailDestinationId }}
+      subject: '${{ .steps.vars.outputs.endpointUrl }}で障害が発生中'
+      message: >-
+        <html><body style="font-family:'Hiragino Sans','Meiryo',sans-serif;font-size:14px;line-height:1.7;color:#222;">
+        <p><strong>${{ .steps.formatTime.outputs.datetime }}</strong>にて障害が発生中です。<br>
+        ご迷惑をおかけしており申しわけありません。</p>
+        <p>対象エンドポイント: <code>${{ .steps.vars.outputs.endpointUrlHtml }}</code></p>
+        <hr style="border:none;border-top:1px solid #ccc;">
+        <p><strong>■本件お問い合わせ先</strong><br>
+        ◯◯カスタマーサポートセンター<br>
+        [TEL]**-****-****（受付時間：平日9:00-17:00）</p>
+        </body></html>
+    next: end

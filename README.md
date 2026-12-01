@@ -34,6 +34,8 @@ ECSとLambdaで共通です。イベント名だけが異なります。
 | `targetUrl` | POST先URL |
 | `httpStatus` | HTTPステータス (通信失敗時は 0) |
 | `durationMs` | 応答時間 (ミリ秒) |
+| `httpMessage` | HTTPの理由句 (`Created` など)。通信失敗時(`httpStatus` が 0)は通信エラーの内容 |
+| `sourceHost` | 実行元のホスト名。ECSはコンテナのホスト名、Lambdaは関数名 |
 | `success` | 2xxなら 1、それ以外は 0 |
 | `runtime` | `ecs-fargate` / `lambda` |
 | `response.<キー>` | レスポンス本文(JSON)を分解した値 |
@@ -102,6 +104,56 @@ SELECT count(*) FROM ExternalApiPostSample, ExternalApiPostLambdaSample WHERE su
 -- レスポンス本文の値で絞り込み
 SELECT * FROM ExternalApiPostSample WHERE `response.id` = 101
 ```
+
+## アラート通知 (Terraform)
+`alert/terraform` で、失敗したPOSTを検知してメール通知するアラートを作成します。両方のイベント(`ExternalApiPostSample` / `ExternalApiPostLambdaSample`)が対象です。
+
+| リソース | 内容 |
+|---|---|
+| アラートポリシー | `flex-post-monitor` (エンドポイント・ステータスなどの組み合わせごとにIssueを作成) |
+| NRQLアラート条件 | `SELECT count(*) FROM ... WHERE success = 0 FACET targetUrl, httpStatus, httpMessage, sourceHost` が 0 を超えたらCritical。失敗が止まりデータが無くなると、Issueは自動でクローズ |
+| 通知先 | メール `mito+test@newrelic.com` (`notification_email` 変数で変更可) |
+| ワークフロー | ポリシーのIssueをメールチャンネルへ通知 |
+
+メールの件名と本文は、Handlebarsのヘルパー(`#if` / `#each` / `#unless`)でFACETのタグ(`accumulations.tag.*`)を取り出します。本文には次を含みます。
+- ホスト名 (`sourceHost`)
+- レスポンスコード (`httpStatus`)
+- レスポンスメッセージ (`httpMessage`)
+- エンドポイントURL (`targetUrl`)
+
+```bash
+cd alert/terraform
+terraform init
+terraform apply -var newrelic_account_id=<ACCOUNT_ID> -var newrelic_user_api_key=<NRAK-...>
+# リージョンはデフォルトJP。US / EU は -var newrelic_region=US|EU
+```
+- アラートの作成にはUser API key(`NRAK-`)が必要です。データ送信用のライセンスキーは使えません。
+- `sourceHost` と `httpMessage` を使うので、ECSはイメージの再ビルドと再デプロイ、Lambdaは `terraform apply` を先に実行してください。
+
+### Workflow Automation による障害告知メール (HTML)
+Issue が発生(ACTIVATED)したら、Workflow Automation が同じ宛先へHTMLメールを送ります。定義は `alert/terraform/workflows/outage-email.yaml`、Terraformは `alert/terraform/workflow_automation.tf` です。
+
+```
+アラート条件 → Issue(ACTIVATED) → アラートのワークフロー(flex-post-monitor-outage-email)
+  → Workflow Automation 宛先 → Workflow Automation(flex-post-monitor-outage-email)
+     1. NerdGraph で Issue を取得 (title, activatedAt)
+     2. activatedAt を日本時間に変換 (utils.datetime.fromEpoch)
+     3. タイトルからエンドポイントURLを取り出す
+     4. HTMLメールを送信 (newrelic.notification.sendEmail)
+```
+- 件名: `<エンドポイントURL>で障害が発生中`
+- 本文: Issue発生時刻、お詫び文、対象エンドポイント、問い合わせ先
+- エンドポイントURLは、アラート条件のタイトルテンプレート `POST失敗 {{tags.httpStatus}} | {{tags.targetUrl}}` でIssueタイトルに入れ、`" | "` 以降を取り出します。
+- 確認(ACKNOWLEDGED)やクローズ(CLOSED)では送りません。
+- 実行履歴は **Workflow Automation > flex-post-monitor-outage-email > Run History** で確認できます。
+
+### 通知テスト
+失敗を起こすエンドポイント(例: `https://httpbin.org/status/500`)を監視対象に加えます。
+```bash
+cd lambda/terraform
+terraform apply ... -var 'target_urls=["https://jsonplaceholder.typicode.com/posts","https://httpbin.org/status/500"]'
+```
+1〜数分でIssueが作成され、メールが届きます。元に戻すと、失敗イベントが止まり、数分でIssueがクローズします。
 
 ## 後片付け
 各 `terraform` ディレクトリで `terraform destroy`。

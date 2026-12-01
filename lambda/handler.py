@@ -1,5 +1,6 @@
 """外部APIへPOSTし、結果をNew Relicのカスタムイベント(ExternalApiPostLambdaSample)として送る。
 ECS側のFlexと同じイベント名・属性を使うので、同じNRQLで両方を監視できる。"""
+import http
 import json
 import os
 import time
@@ -49,16 +50,24 @@ def _post_api(url):
         headers={"Content-Type": "application/json; charset=UTF-8"},
     )
     start = time.time()
-    code, body = 0, ""
+    code, body, msg = 0, "", ""
     try:
         with urllib.request.urlopen(req, timeout=10) as r:
             code = r.status
+            msg = r.reason or ""
             body = r.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as e:
         code = e.code
+        msg = e.reason or ""
         body = e.read().decode("utf-8", errors="replace")
     except Exception as e:  # timeout, DNS, etc.
         print(f"request failed: {e}")
+        msg = str(e)[:300]
+    if code and not msg:
+        try:
+            msg = http.HTTPStatus(code).phrase
+        except ValueError:
+            pass
     attrs = {}
     try:
         attrs = dict(list(_flatten(json.loads(body)).items())[:MAX_ATTRS])
@@ -73,6 +82,8 @@ def _post_api(url):
         "httpStatus": code,
         "durationMs": int((time.time() - start) * 1000),
         "success": 1 if 200 <= code < 300 else 0,
+        "httpMessage": msg,
+        "sourceHost": os.environ.get("AWS_LAMBDA_FUNCTION_NAME", "lambda"),
         "runtime": "lambda",
         **attrs,
     }
