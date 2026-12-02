@@ -105,6 +105,25 @@ SELECT count(*) FROM ExternalApiPostSample, ExternalApiPostLambdaSample WHERE su
 SELECT * FROM ExternalApiPostSample WHERE `response.id` = 101
 ```
 
+## ダッシュボード (Terraform)
+`dashboard/terraform` で、両方のカスタムイベントを分析するダッシュボード「flex-post-monitor: 外部API POST監視」を作成します。
+
+| ページ | 内容 |
+|---|---|
+| 概要 | 実行回数(前日比)・成功率・失敗回数・P95応答時間、ECS/Lambda別の成功率と応答時間の推移、エンドポイント別サマリー、HTTPステータス内訳、アラート発生状況、直近の失敗 |
+| ECS (Flex) | `ExternalApiPostSample` のエンドポイント別成功率・応答時間、パーセンタイル、分布、実行元タスク別件数、Flexの実行エラー |
+| Lambda (Event API) | `ExternalApiPostLambdaSample` のエンドポイント別成功率・応答時間、パーセンタイル、分布、HTTPステータス別件数 |
+| レスポンス内容 | `response.*` の最新値、`response.id` 別件数、直近のレスポンス、JSON以外の本文(`responseBody`) |
+
+```bash
+cd dashboard/terraform
+terraform init
+terraform apply -var newrelic_account_id=<ACCOUNT_ID> -var newrelic_user_api_key=<NRAK-...>
+terraform output dashboard_url
+```
+- アラート発生状況のウィジェットは、`alert_policy_name` 変数(デフォルト `flex-post-monitor`)のポリシーを表示します。
+- ダッシュボードの時間範囲はデフォルトで直近60分です。失敗やFlexの実行エラーがない時間帯は、該当ウィジェットが空になります。
+
 ## アラート通知 (Terraform)
 `alert/terraform` で、失敗したPOSTを検知してメール通知するアラートを作成します。両方のイベント(`ExternalApiPostSample` / `ExternalApiPostLambdaSample`)が対象です。
 
